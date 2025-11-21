@@ -604,3 +604,167 @@ class TestImpectUnderPressureQualifier:
         # Event 1 has pressure = null
         no_pressure = dataset.get_event_by_id("1")
         assert no_pressure.get_qualifier_value(UnderPressureQualifier) is None
+
+
+class TestImpectRawEventTransformer:
+    """Tests related to extracting additional fields from raw_event"""
+
+    def test_load_with_additional_columns(self, base_dir):
+        """It should store additional_columns in metadata attributes"""
+        dataset = impect.load(
+            event_data=base_dir / "files" / "impect_events.json",
+            lineup_data=base_dir / "files" / "impect_lineups.json",
+            coordinates="impect",
+        )
+
+        # Manually set additional_columns to simulate load_open_data behavior
+        dataset.metadata.attributes["impect_additional_columns"] = [
+            "start.packingZone",
+            "start.pitchPosition",
+            "end.packingZone",
+            "end.pitchPosition",
+        ]
+
+        assert "impect_additional_columns" in dataset.metadata.attributes
+        assert len(
+            dataset.metadata.attributes["impect_additional_columns"]) == 4
+
+    def test_get_raw_event_transformer(self, base_dir):
+        """It should create a transformer from stored additional_columns"""
+        dataset = impect.load(
+            event_data=base_dir / "files" / "impect_events.json",
+            lineup_data=base_dir / "files" / "impect_lineups.json",
+            coordinates="impect",
+        )
+
+        # Set additional_columns in metadata
+        dataset.metadata.attributes["impect_additional_columns"] = [
+            "start.packingZone",
+            "start.pitchPosition",
+        ]
+
+        transformer = impect.get_raw_event_transformer(dataset)
+        assert transformer is not None
+        assert len(transformer.field_paths) == 2
+
+    def test_get_raw_event_transformer_with_explicit_columns(self, base_dir):
+        """It should create a transformer with explicitly provided columns"""
+        dataset = impect.load(
+            event_data=base_dir / "files" / "impect_events.json",
+            lineup_data=base_dir / "files" / "impect_lineups.json",
+            coordinates="impect",
+        )
+
+        transformer = impect.get_raw_event_transformer(
+            dataset,
+            additional_columns=["start.packingZone", "end.pitchPosition"]
+        )
+        assert transformer is not None
+        assert len(transformer.field_paths) == 2
+        assert "start.packingZone" in transformer.field_paths
+        assert "end.pitchPosition" in transformer.field_paths
+
+    def test_transformer_extracts_fields(self, base_dir):
+        """It should extract fields from raw_event correctly"""
+        dataset = impect.load(
+            event_data=base_dir / "files" / "impect_events.json",
+            lineup_data=base_dir / "files" / "impect_lineups.json",
+            coordinates="impect",
+        )
+
+        transformer = impect.get_raw_event_transformer(
+            dataset,
+            additional_columns=[
+                "start.packingZone",
+                "start.pitchPosition",
+                "end.packingZone",
+                "end.pitchPosition",
+            ]
+        )
+
+        # Get first event (should have start and end fields)
+        event = dataset.get_event_by_id("1")
+        result = transformer(event)
+
+        # Check that all columns are present
+        assert "start_packing_zone" in result
+        assert "start_pitch_position" in result
+        assert "end_packing_zone" in result
+        assert "end_pitch_position" in result
+
+        # Check that values match raw_event (event 1 has pitchPosition = "MIDDLE_THIRD")
+        assert result["start_pitch_position"] == "MIDDLE_THIRD"
+        assert result["end_pitch_position"] == "MIDDLE_THIRD"
+        # packingZone is null for event 1
+        assert result["start_packing_zone"] is None
+        assert result["end_packing_zone"] is None
+
+    def test_transformer_with_to_df(self, base_dir):
+        """It should automatically include additional_columns when calling to_df()"""
+        from kloppy._providers.impect import ImpectEventDataset
+
+        dataset = impect.load(
+            event_data=base_dir / "files" / "impect_events.json",
+            lineup_data=base_dir / "files" / "impect_lineups.json",
+            coordinates="impect",
+        )
+
+        # Manually set additional_columns and wrap in ImpectEventDataset
+        # to simulate load_open_data behavior
+        dataset.metadata.attributes["impect_additional_columns"] = [
+            "start.packingZone",
+            "start.pitchPosition",
+            "end.packingZone",
+            "end.pitchPosition",
+        ]
+        # Wrap in ImpectEventDataset to enable automatic transformer inclusion
+        dataset = ImpectEventDataset(
+            metadata=dataset.metadata,
+            records=dataset.records,
+        )
+
+        # to_df() should automatically include both default columns and additional columns
+        df = dataset.to_df(engine="pandas")
+
+        # Check that new columns are present
+        assert "start_packing_zone" in df.columns
+        assert "start_pitch_position" in df.columns
+        assert "end_packing_zone" in df.columns
+        assert "end_pitch_position" in df.columns
+
+        # Check that default columns are still present
+        assert "event_id" in df.columns
+        assert "event_type" in df.columns
+        assert "coordinates_x" in df.columns
+
+        # Check that we have data in the new columns
+        assert len(df) > 0
+        # Event 1 should have pitchPosition values
+        event_1_row = df[df.event_id == "1"].iloc[0]
+        assert event_1_row["start_pitch_position"] == "MIDDLE_THIRD"
+        assert event_1_row["end_pitch_position"] == "MIDDLE_THIRD"
+
+    def test_transformer_handles_missing_fields(self, base_dir):
+        """It should handle missing fields gracefully"""
+        dataset = impect.load(
+            event_data=base_dir / "files" / "impect_events.json",
+            lineup_data=base_dir / "files" / "impect_lineups.json",
+            coordinates="impect",
+        )
+
+        transformer = impect.get_raw_event_transformer(
+            dataset,
+            additional_columns=["nonexistent.field", "start.pitchPosition"]
+        )
+
+        event = dataset.get_event_by_id("1")
+        result = transformer(event)
+
+        # Should have both columns
+        assert "nonexistent_field" in result
+        assert "start_pitch_position" in result
+
+        # Nonexistent field should be None
+        assert result["nonexistent_field"] is None
+        # Existing field should have value
+        assert result["start_pitch_position"] == "MIDDLE_THIRD"
